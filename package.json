@@ -1,0 +1,12 @@
+{
+  "name": "nusuk-agents",
+  "private": true,
+  "description": "Static, searchable directory of India's Nusuk Masar external agents.",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  }
+}
