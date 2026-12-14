@@ -70,6 +70,9 @@
     .search-field { position: relative; }
     .search-field svg { position: absolute; top: 13px; left: 12px; width: 17px; height: 17px; color: var(--muted); pointer-events: none; }
     .search-field input { padding-left: 37px; }
+    .hint { margin: 6px 0 0; color: var(--muted); font-size: 11px; }
+    .hint kbd { padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; background: var(--paper); font: 10px/1.6 ui-monospace, monospace; }
+    @media (hover: none) { .hint { display: none; } }
     .results-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 64px; font-size: 12px; }
     #visible-count { margin: 0; color: var(--muted); }
     .text-button { padding: 3px 0; border: 0; background: none; color: var(--green); font-size: 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
@@ -225,8 +228,9 @@
           <label for="search">Search agencies</label>
           <div class="search-field">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
-            <input id="search" type="search" placeholder="Name, code, address, phone, email…" autocomplete="off" disabled>
+            <input id="search" type="search" placeholder="Name, code, address, phone, email…" autocomplete="off" aria-describedby="search-hint" aria-keyshortcuts="/" disabled>
           </div>
+          <p class="hint" id="search-hint">Words can be in any order. Press <kbd>/</kbd> to search, <kbd>Esc</kbd> to clear.</p>
         </div>
         <div class="field"><label for="state">State / union territory</label><select id="state" disabled><option value="">All states / UTs</option></select></div>
         <div class="field"><label for="city">Directory city</label><select id="city" disabled><option value="">All cities</option></select></div>
@@ -274,8 +278,11 @@
 
   <footer><div class="shell footer-inner"><span>Travel with clarity. Verify before you book.</span><span>Public source data · Independent directory</span></div></footer>
 
+  <script src="./directory-core.js"></script>
   <script>
     'use strict';
+
+    const { validateData, buildSearchEntry, matchesQuery, csvCell } = window.DirectoryCore;
 
     const byId = id => document.getElementById(id);
     const searchInput = byId('search');
@@ -297,44 +304,6 @@
       element.textContent = text;
       if (className) element.className = className;
       return element;
-    }
-
-    function validateData(data) {
-      if (!data || !Array.isArray(data.records) || !data.records.length) {
-        throw new Error('The dataset must contain a non-empty records array.');
-      }
-      if (typeof data.country !== 'string' || !data.country.trim() ||
-          typeof data.scope !== 'string' || !data.scope.trim() ||
-          typeof data.source !== 'string' || !/^https?:\/\//i.test(data.source) ||
-          typeof data.completedAt !== 'string' || !Number.isFinite(Date.parse(data.completedAt)) ||
-          !Array.isArray(data.pages) || !Number.isInteger(data.totalReported) ||
-          !Number.isInteger(data.pageSize) || !data.contactWarnings ||
-          typeof data.contactWarnings !== 'object' || Array.isArray(data.contactWarnings) ||
-          Object.values(data.contactWarnings).some(value => typeof value !== 'string')) {
-        throw new Error('The dataset has missing or invalid source metadata.');
-      }
-      const ids = new Set();
-      const codes = new Set();
-      for (const [index, record] of data.records.entries()) {
-        const fields = ['nameEn', 'nameAr', 'cityNameEn', 'cityNameAr', 'state', 'mobileNo', 'email', 'address'];
-        if (!record || fields.some(key => typeof record[key] !== 'string') ||
-            !record.state.trim() ||
-            !Number.isInteger(record.id) || !Number.isInteger(record.code) ||
-            !Number.isInteger(record.cid) || !Number.isInteger(record.countryId) ||
-            !record.classificationInfo || typeof record.classificationInfo.nameEn !== 'string' ||
-            typeof record.classificationInfo.nameAr !== 'string') {
-          throw new Error(`Record ${index + 1} has missing or invalid agency fields.`);
-        }
-        if (ids.has(record.id) || codes.has(record.code)) {
-          throw new Error(`Record ${index + 1} has a duplicate identifier or displayed code.`);
-        }
-        ids.add(record.id);
-        codes.add(record.code);
-      }
-      if (data.recordsFetched !== data.records.length || data.totalReported !== data.records.length ||
-          data.uniqueInternalIds !== ids.size || data.uniqueDisplayedCodes !== codes.size) {
-        throw new Error('The record totals do not match the dataset metadata.');
-      }
     }
 
     function addOptions(select, counts, allLabel) {
@@ -363,6 +332,9 @@
         link.rel = 'noopener noreferrer';
         link.title = 'Search Google (opens in a new tab)';
       }
+      english.append(textElement('span', ' (search Google, opens in a new tab)', 'sr-only'));
+      // Same destination as the English link: keep a single keyboard stop per agency.
+      arabic.tabIndex = -1;
       name.append(english);
       arabic.lang = 'ar';
       arabic.dir = 'rtl';
@@ -401,10 +373,49 @@
       return row;
     }
 
+    function hasActiveFilters() {
+      return Boolean(searchInput.value.trim() || stateSelect.value || citySelect.value || rangeSelect.value || sortSelect.value !== 'source');
+    }
+
+    // Limit directory-city choices to the selected state, keeping counts accurate.
+    function updateCityOptions() {
+      const selected = citySelect.value;
+      const inState = entries.filter(entry => !stateSelect.value || entry.record.state === stateSelect.value);
+      const cities = new Map();
+      for (const { record } of inState) cities.set(record.cityNameEn, (cities.get(record.cityNameEn) || 0) + 1);
+      addOptions(citySelect, cities, stateSelect.value ? `All cities in ${stateSelect.value}` : 'All cities');
+      citySelect.value = cities.has(selected) ? selected : '';
+    }
+
+    const urlParams = { q: searchInput, state: stateSelect, city: citySelect, range: rangeSelect, sort: sortSelect };
+
+    function writeUrlState() {
+      const params = new URLSearchParams();
+      for (const [key, control] of Object.entries(urlParams)) {
+        const value = key === 'q' ? control.value.trim() : control.value;
+        if (value && !(key === 'sort' && value === 'source')) params.set(key, value);
+      }
+      const search = params.toString();
+      const url = `${location.pathname}${search ? `?${search}` : ''}${location.hash}`;
+      if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, '', url);
+    }
+
+    function readUrlState() {
+      const params = new URLSearchParams(location.search);
+      searchInput.value = params.get('q') || '';
+      for (const [key, select] of [['state', stateSelect], ['range', rangeSelect], ['sort', sortSelect]]) {
+        const value = params.get(key);
+        select.value = [...select.options].some(option => option.value === value) ? value : select.options[0].value;
+      }
+      updateCityOptions();
+      const city = params.get('city');
+      if ([...citySelect.options].some(option => option.value === city)) citySelect.value = city;
+    }
+
     function filterRows() {
-      const query = searchInput.value.trim().toLocaleLowerCase();
+      const query = searchInput.value;
       const filtered = entries.filter(entry =>
-        (!query || entry.text.includes(query)) &&
+        matchesQuery(entry, query) &&
         (!stateSelect.value || entry.record.state === stateSelect.value) &&
         (!citySelect.value || entry.record.cityNameEn === citySelect.value) &&
         (!rangeSelect.value || entry.record.classificationInfo.nameEn === rangeSelect.value)
@@ -417,11 +428,13 @@
       countOutput.textContent = `Showing ${numberFormat.format(filtered.length)} of ${numberFormat.format(entries.length)} agencies`;
       byId('table-wrap').hidden = filtered.length === 0;
       byId('empty-state').hidden = filtered.length !== 0;
-      byId('clear-filters').hidden = !query && !stateSelect.value && !citySelect.value && !rangeSelect.value && sortSelect.value === 'source';
+      byId('clear-filters').hidden = !hasActiveFilters();
+      writeUrlState();
     }
 
     function resetFilters() {
       byId('filters').reset();
+      updateCityOptions();
       filterRows();
     }
 
@@ -434,12 +447,7 @@
         states.set(record.state, (states.get(record.state) || 0) + 1);
         cities.set(record.cityNameEn, (cities.get(record.cityNameEn) || 0) + 1);
         ranges.set(record.classificationInfo.nameEn, (ranges.get(record.classificationInfo.nameEn) || 0) + 1);
-        return {
-          record, index, row: makeRow(record),
-          text: [record.nameEn, record.nameAr, record.code, record.state, record.cityNameEn, record.cityNameAr,
-            record.mobileNo, record.email, record.address, record.classificationInfo.nameEn,
-            record.classificationInfo.nameAr, data.contactWarnings[record.code] || ''].join(' ').toLocaleLowerCase()
-        };
+        return { record, index, row: makeRow(record), ...buildSearchEntry(record, data.contactWarnings[record.code]) };
       });
       addOptions(stateSelect, states, 'All states / UTs');
       addOptions(citySelect, cities, 'All cities');
@@ -461,6 +469,7 @@
       byId('fetch-summary').textContent = `Fetched ${formattedDate}: ${numberFormat.format(data.records.length)} records across ${data.pages.length} source pages, at up to ${data.pageSize} records per page. The source reported ${numberFormat.format(data.totalReported)} records. All ${data.uniqueInternalIds} internal IDs and ${data.uniqueDisplayedCodes} displayed codes are distinct.`;
       byId('table-note').hidden = false;
       byId('filters').reset();
+      readUrlState();
       filterRows();
     }
 
@@ -488,13 +497,6 @@
       }
     }
 
-    function csvCell(value) {
-      let text = String(value ?? '');
-      // Prevent source text from being interpreted as a spreadsheet formula.
-      if (/^\s*[=+\-@]/.test(text) || /^[\t\r\n]/.test(text)) text = `'${text}`;
-      return `"${text.replace(/"/g, '""')}"`;
-    }
-
     function downloadCsv() {
       const rows = [['Internal ID', 'Displayed code', 'Agency name (English)', 'Agency name (Arabic)',
         'Directory city (English)', 'Directory city (Arabic)', 'Phone as listed', 'Email', 'Address as listed',
@@ -517,7 +519,7 @@
 
     byId('filters').addEventListener('submit', event => event.preventDefault());
     searchInput.addEventListener('input', filterRows);
-    stateSelect.addEventListener('change', filterRows);
+    stateSelect.addEventListener('change', () => { updateCityOptions(); filterRows(); });
     citySelect.addEventListener('change', filterRows);
     rangeSelect.addEventListener('change', filterRows);
     sortSelect.addEventListener('change', filterRows);
@@ -526,6 +528,21 @@
     byId('download-csv').addEventListener('click', downloadCsv);
     byId('print').addEventListener('click', () => window.print());
     byId('retry').addEventListener('click', loadDirectory);
+    searchInput.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && searchInput.value) {
+        event.preventDefault();
+        searchInput.value = '';
+        filterRows();
+      }
+    });
+    // Press "/" anywhere outside a form control to jump to the search box.
+    document.addEventListener('keydown', event => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || searchInput.disabled) return;
+      if (event.target.closest('input, select, textarea, [contenteditable="true"]')) return;
+      event.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    });
     const expandedForPrint = new Set();
     window.addEventListener('beforeprint', () => {
       document.querySelectorAll('.contact-warning:not([open])').forEach(details => {
