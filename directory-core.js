@@ -26,6 +26,10 @@
       .replace(/[آأإٱ]/g, 'ا')
       .replace(/ى/g, 'ي')
       .replace(/ة/g, 'ه')
+      .replace(/ی/g, 'ي')
+      .replace(/ک/g, 'ك')
+      .replace(/[٠-٩]/g, digit => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, digit => String(digit.charCodeAt(0) - 0x06F0))
       .toLocaleLowerCase('en')
       .replace(/[^\p{L}\p{N}@.]+/gu, ' ')
       .replace(/\s+/g, ' ')
@@ -83,7 +87,9 @@
 
   function labelCountList(value) {
     if (!Array.isArray(value) || value.some(item => !item || typeof item.label !== 'string' || !Number.isInteger(item.count))) return null;
-    return new Map(value.map(item => [item.label, item.count]));
+    const counts = new Map(value.map(item => [item.label, item.count]));
+    // A repeated label would collapse in the Map and could hide a wrong total.
+    return counts.size === value.length ? counts : null;
   }
 
   /**
@@ -97,7 +103,8 @@
     }
     if (typeof data.country !== 'string' || !data.country.trim() ||
         typeof data.scope !== 'string' || !data.scope.trim() ||
-        typeof data.source !== 'string' || !/^https?:\/\//i.test(data.source) ||
+        (data.countryId !== undefined && !Number.isInteger(data.countryId)) ||
+        typeof data.source !== 'string' || !/^https?:\/\/[^\s/?#]+[^\s]*$/i.test(data.source) ||
         typeof data.completedAt !== 'string' || !Number.isFinite(Date.parse(data.completedAt)) ||
         !Array.isArray(data.pages) || !Number.isInteger(data.totalReported) ||
         !Number.isInteger(data.pageSize) || data.pageSize < 1 || !data.contactWarnings ||
@@ -130,7 +137,7 @@
       throw new Error('The record totals do not match the dataset metadata.');
     }
     const pageTotal = data.pages.reduce((sum, page) => sum + (page && Number.isInteger(page.count) ? page.count : NaN), 0);
-    if (data.pages.length && pageTotal !== data.records.length) {
+    if (pageTotal !== data.records.length) {
       throw new Error('The page counts do not add up to the record total.');
     }
     for (const key of Object.keys(data.contactWarnings)) {
