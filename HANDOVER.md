@@ -1,12 +1,7 @@
 # Handover
 
-Searchable static directory of India's Nusuk external agents from a saved snapshot, on GitHub Pages.
-
-## Decisions (why)
-
-- Snapshot, not live: it says so, and is not an endorsement.
-- Search folds Arabic-Indic/Persian digits and letters; dataset is validated in tests.
+What the code can't tell you: options we rejected, and why. The code already shows what we chose.
 
 ## Rejected options
 
-- None recorded yet. Add them here as they come up.
+- A live licence check: the site uses a saved snapshot and says so.
